@@ -1308,6 +1308,17 @@ def card_reward_action(state, avail_u):
     aoe_count = sum(1 for c in deck_ids if c in AOE_ATTACKS)
     aoe_boost = 0.75 if (aoe_count < 2 and (g.get("act") or 1) <= 2
                          and len(deck) < 22) else 0.0
+    act = g.get("act") or 1
+    DRAW_ENERGY = {"Adrenaline", "Seeing Red", "Turbo", "Offering", "Scrawl", "Battle Trance", "Acrobatics", "Backflip", "Skim", "Coolheaded", "Compile Driver", "Seek", "Fission", "Inner Peace", "Empty Mind", "Vault", "Pommel Strike", "Shrug It Off"}
+SCALING_CARDS = {"Demon Form", "Inflame", "Limit Break", "Spot Weakness", "Barricade", "Corruption", "Footwork", "Wraith Form", "Noxious Fumes", "Catalyst", "Envenom", "Defragment", "Biased Cognition", "Capacitor", "Loop", "Creative AI", "Echo Form", "Rushdown", "Mental Fortress", "Talk to the Hand", "Deva Form", "Fasting"}
+    BLOCK_ENGINES = {"Glacier", "Footwork", "Mental Fortress", "Talk to the Hand", "Wraith Form", "Reinforced Body", "Auto Shields", "Impervious", "Shrug It Off", "Leg Sweep", "Equilibrium", "Genetic Algorithm"}
+SLOW_ACT1_POWERS = {"Demon Form", "Barricade", "Corruption", "Creative AI", "Echo Form", "Deva Form"}
+block_count = sum(1 for c in deck if (c.get("id") or "") not in BASIC and (CARD_DB.get(c.get("id") or "", (0, 1, 0))[2] >= 7 or (c.get("id") or "") in BLOCK_ENGINES))
+draw_count = sum(1 for cid in deck_ids if cid in DRAW_ENERGY)
+scaling_count = sum(1 for cid in deck_ids if cid in SCALING_CARDS)
+block_boost = 0.55 if (block_count < 3 and len(deck) < 24 and act >= 2) else (0.35 if (block_count < 2 and len(deck) < 18) else 0.0)
+draw_boost = 0.65 if (draw_count < 2 and len(deck) < 25 and act >= 2) else 0.0
+scaling_boost = 0.65 if (scaling_count < 2 and len(deck) < 25 and act >= 2) else 0.0
     # attacks keep a lower bar than the dilution guard: a deck that blocks well
     # but cannot out-damage the boss loses the long fight (3 straight Ironclad
     # boss losses with block-heavy drafts)
@@ -1327,7 +1338,18 @@ def card_reward_action(state, avail_u):
             score += attack_boost
         if aoe_boost and cid in AOE_ATTACKS:
             score += aoe_boost
+        is_blk = (CARD_DB.get(cid, (0, 1, 0))[2] >= 7 or cid in BLOCK_ENGINES)
+        if block_boost and is_blk:
+            score += block_boost
+        if draw_boost and cid in DRAW_ENERGY:
+            score += draw_boost
+        if scaling_boost and cid in SCALING_CARDS:
+            score += scaling_boost
+        if act == 1 and real_attacks < 3 and cid in SLOW_ACT1_POWERS:
+            score -= 0.5
         bar = min(threshold, attack_bar) if is_atk else threshold
+        if len(deck) >= 20 and ((draw_boost and cid in DRAW_ENERGY) or (scaling_boost and cid in SCALING_CARDS) or (block_boost and is_blk)):
+            bar = min(bar, 2.8)
         if score > bar and (best_i is None or score > best_score):
             best_i, best_score = i, score
     log("reward debug: ch=%s ids=%s thr=%.1f deck=%d" % (
