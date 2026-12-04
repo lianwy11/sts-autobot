@@ -955,7 +955,9 @@ def combat_action(state, avail_u):
     mons = alive_monsters(combat)
     if not mons:
         return None
-
+    tw = max((power_amount(m.get("powers"), "Time Warp") for _, m in mons), default=0)
+    tw_tight = (tw >= 10)
+    
     incoming = sum(monster_intent_damage(m) for _, m in mons)
     if SHADOW_STANCE[0] == "WRATH":
         incoming = int(incoming * 2)  # Watcher takes double in Wrath
@@ -1036,6 +1038,15 @@ def combat_action(state, avail_u):
         if pcmd:
             return pcmd
 
+    # 0c. free energy / draw skills before committing block or attacks
+    if not tw_tight and skills:
+        FREE_UTIL = {"Adrenaline", "Seeing Red", "Turbo", "Scrawl",
+                     "Battle Trance", "Seek", "Fission"}
+        for i, c in skills:
+            cid = c.get("id") or ""
+            if cid in FREE_UTIL or (cid == "Offering" and hp_frac > 0.45):
+                return play_card(i, c)
+                
     # 1c. boss fight: vulnerable uptime is a damage multiplier - apply first
     room_u2 = (g.get("room_type") or "").upper()
     if "BOSS" in room_u2 or "ELITE" in room_u2:
@@ -1118,7 +1129,8 @@ def combat_action(state, avail_u):
     if residual < threshold and powers:
         # Awakened One gains +3 Strength per Power played: skip the auto-power
         # step against it (an engine power is rarely worth feeding the boss)
-        if "awaken" not in (g.get("act_boss") or "").lower():
+        awakened_p1 = any(has_power(m.get("powers"), "Curiosity") for _, m in mons)
+        if not awakened_p1:
             good = [(i, c) for i, c in powers if card_info(c)[3] in ("buff", "energy")]
             if good:
                 return play_card(good[0][0], good[0][1])
@@ -1133,6 +1145,34 @@ def combat_action(state, avail_u):
             if cid == "Zap" or (cid == "Dualcast" and has_orb):
                 return play_card(i, c)
 
+    # 5c. scaling, combo, shiv, orb, and draw utility skills when safe
+    if residual < threshold and skills:
+        strn = power_amount(player.get("powers"), "Strength")
+        for i, c in skills:
+            cid = c.get("id") or ""
+            if cid == "Limit Break" and strn > 0:
+                return play_card(i, c)
+            if cid == "Spot Weakness" and incoming > 0:
+                return play_card(i, c)
+            if cid == "Catalyst":
+                ptgts = [(ri, m) for ri, m in mons if power_amount(m.get("powers"), "Poison") >= 6]
+                if ptgts:
+                    best_p = max(ptgts, key=lambda rm: power_amount(rm[1].get("powers"), "Poison"))
+                    return "PLAY %d %d" % (i, best_p[0])
+            if cid in ("Blade Dance", "Cloak And Dagger", "Storm of Steel",
+                       "Glacier", "Chill", "Tempest", "Darkness", "Chaos",
+                       "Rainbow", "Recursion", "Reboot", "Hologram", "Overclock",
+                       "Charge Battery", "Auto Shields", "Reinforced Body",
+                       "Burst", "Double Tap", "Omniscience", "Wish",
+                       "Alpha", "Beta", "Omega"):
+                return play_card(i, c)
+        if not tw_tight and ((player.get("energy") or 0) >= 2 or residual == 0):
+            for i, c in skills:
+                if (c.get("id") or "") in ("Acrobatics", "Skim", "Inner Peace",
+                                           "Empty Mind", "Compile Driver",
+                                           "Backflip", "Coolheaded"):
+                    return play_card(i, c)
+                                               
     # 6. poison on long fights; commit harder when the deck is a poison build
     deck_ids = [c.get("id") for c in (g.get("deck") or [])]
     poison_build = sum(1 for c in deck_ids if c in POISON_CORE) >= 3
@@ -1143,7 +1183,13 @@ def combat_action(state, avail_u):
                 return "PLAY %d %d" % (i, threat[0])
 
     # 7. biggest attack, avoid dumping into heavy block; AOE first vs wide boards
-    if attacks:
+    writhing_safe = (
+        len(mons) == 1
+        and "Writhing" in (mons[0][1].get("id") or mons[0][1].get("name") or "")
+        and monster_intent_damage(mons[0][1]) <= cur_block
+        and "STRONG_DEBUFF" not in (mons[0][1].get("intent") or "")
+    )
+    if attacks and not writhing_safe:
         boss_l = (g.get("act_boss") or "").lower()
         # Champ's wall phase (below half HP): it keeps 20+ block up and hits
         # huge - attacking into the wall wastes energy, so we turtle instead
@@ -1182,26 +1228,47 @@ def combat_action(state, avail_u):
         dmg = estimated_attack(best[1], player)
         # healers out-heal our damage (Centurion+Healer bled 22hp/fight):
         # everything goes on the healer while it lives, even through block
-        healers = [(ri, m) for ri, m in mons
-                   if "Healer" in (m.get("id") or "") or "治疗" in (m.get("name") or "")]
-        if healers:
-            return "PLAY %d %d" % (best[0], healers[0][0])
-        targets = [(ri, m) for ri, m in mons if (m.get("block") or 0) < dmg]
-        pool = targets or mons
-        killable = [(ri, m) for ri, m in pool
-                    if (m.get("current_hp") or 0) + (m.get("block") or 0) <= dmg * 3]
-        if killable:
-            tgt = min(killable, key=lambda rm: (rm[1].get("current_hp") or 0) + (rm[1].get("block") or 0))[0]
+       daggers = [(ri, m) for ri, m in mons if "Dagger" in (m.get("id") or "")]
+        healers = [(ri, m) for ri, m in mons if "Healer" in (m.get("id") or "") or "治疗" in (m.get("name") or "")]
+        cultists = [(ri, m) for ri, m in mons if "Cultist" in (m.get("id") or "")]
+        donus = [(ri, m) for ri, m in mons if "Donu" in (m.get("id") or "")]
+        prio = daggers or healers or cultists or donus
+        if prio:
+            tgt, tgt_m = prio[0]
         else:
-            tgt = max(pool, key=lambda rm: monster_intent_damage(rm[1]))[0]
-        return "PLAY %d %d" % (best[0], tgt)
+            non_intang = [(ri, m) for ri, m in mons
+                          if not has_power(m.get("powers"), "Intangible", "IntangiblePlayer")]
+            base_mons = non_intang or mons
+            targets = [(ri, m) for ri, m in base_mons if (m.get("block") or 0) < dmg]
+            pool = targets or base_mons
+            killable = [(ri, m) for ri, m in pool
+                        if (m.get("current_hp") or 0) + (m.get("block") or 0) <= dmg * 3]
+            if killable:
+                tgt, tgt_m = min(killable, key=lambda rm: (rm[1].get("current_hp") or 0) + (rm[1].get("block") or 0))
+            else:
+                tgt, tgt_m = max(pool, key=lambda rm: monster_intent_damage(rm[1]))
+        if has_power(tgt_m.get("powers"), "Slow"):
+            best = min(attacks, key=lambda p: (cost_of(p[1]), estimated_attack(p[1], player, tgt_m)))
+        thorns = power_amount(tgt_m.get("powers"), "Thorns")
+        skip_atk = (
+            (has_power(tgt_m.get("powers"), "Intangible", "IntangiblePlayer")
+             and (tw_tight or cost_of(best[1]) > 1))
+            or (thorns >= 5 and cur_block < thorns
+                and estimated_attack(best[1], player, tgt_m) < (tgt_m.get("current_hp") or 0) + (tgt_m.get("block") or 0))
+        )
+        if not skip_atk:
+            return "PLAY %d %d" % (best[0], tgt)
+    
 
     # 8. spare block
     if skills:
         blk_cards = [(i, c) for i, c in skills if estimated_block(c, player) >= 5]
         if blk_cards:
             return play_card(blk_cards[0][0], blk_cards[0][1])
-
+    for i, c in skills:
+        if (c.get("id") or "") == "Vault":
+            return play_card(i, c)
+            
     return "END"
 
 def card_reward_action(state, avail_u):
