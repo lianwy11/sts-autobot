@@ -17,19 +17,24 @@ LAST = os.path.join(BASE, "last_state.json")
 PLAYABLE = {"IRONCLAD", "THE_SILENT", "SILENT", "DEFECT", "WATCHER"}
 ALL_CLASSES = ["IRONCLAD", "THE_SILENT", "DEFECT", "WATCHER"]
 ROTATE_STATE = os.path.join(BASE, "rotate_count.txt")
-
+def _write_text_atomic(path, content):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(content)
+    os.replace(tmp, path)
+    
 def read_rotate_count():
     """ROTATE 计数持久化：驱动重启（改代码/崩溃恢复）不该让轮换回到铁甲。"""
     try:
-        return int(open(ROTATE_STATE, "r", encoding="utf-8").read().strip())
+        with open(ROTATE_STATE, "r", encoding="utf-8") as f:
+            return int(f.read().strip())
     except Exception:
         return 0
 
 def bump_rotate_count():
     n = read_rotate_count() + 1
     try:
-        with open(ROTATE_STATE, "w", encoding="utf-8") as f:
-            f.write(str(n))
+        _write_text_atomic(ROTATE_STATE, str(n))
     except Exception:
         pass
     return n
@@ -37,7 +42,8 @@ def bump_rotate_count():
 def read_character_pref():
     try:
         if os.path.exists(CHARACTER):
-            c = open(CHARACTER, "r", encoding="utf-8").read().strip().upper()
+           with open(CHARACTER, "r", encoding="utf-8") as f:
+               c = f.read().strip().upper()
             if c:
                 return c
     except Exception:
@@ -971,6 +977,7 @@ def combat_action(state, avail_u):
     # Blasphemy kills us at the start of next turn unless it ends the fight:
     # only the lethal branch above may ever play it
     attacks = [p for p in attacks if (p[1].get("id") or "") != "Blasphemy"]
+    skills = [p for p in skills if (p[1].get("id") or "") != "Blasphemy"]
 
     # Watcher: entering Wrath doubles ALL incoming damage, but Wrath burst is
     # also how the class kills fast (fewer enemy turns = less total damage).
@@ -994,6 +1001,7 @@ def combat_action(state, avail_u):
         if skip_wrath:
             attacks = [p for p in attacks
                        if (p[1].get("id") or "") not in STANCE_WRATH_CARDS]
+            skills = [p for p in skills if (p[1].get("id") or "") not in STANCE_WRATH_CARDS]
 
     # 0b. unified potion valuation (all potions, all contexts)
     if "Sozu" not in relic_id_list(g):
@@ -1854,8 +1862,7 @@ def main():
         except ValueError:
             continue
         try:
-            with open(LAST, "w", encoding="utf-8") as f:
-                f.write(json.dumps(state, ensure_ascii=False, indent=1))
+           _write_text_atomic(LAST, json.dumps(state, ensure_ascii=False, indent=1))
         except Exception:
             pass
 
@@ -1896,6 +1903,8 @@ def main():
             ctx.match_flips = 0
             ctx.stuck = 0
             SHADOW_STANCE[0] = None  # new room: stance resets
+            TIME_EATER["turn"] = None
+            TIME_EATER["plays"] = 0
 
         # START rejected 3x for the same class: lock it (not unlocked in this
         # save) and let desired_character pick a different one next menu
