@@ -606,7 +606,7 @@ def monster_intent_damage(m):
         total = int(total * 0.75)
     return total
 
-def estimated_attack(card, player):
+def estimated_attack(card, player, target=None):
     dmg, hits, blk, tag = card_info(card)
     cid = card.get("id") or ""
     if cid == "Body Slam":
@@ -614,14 +614,25 @@ def estimated_attack(card, player):
     if dmg <= 0:
         return 0
     strn = power_amount(player.get("powers"), "Strength")
-    dmg += strn
+    if cid == "Heavy Blade":
+        dmg += strn * (5 if card.get("upgrades") else 3)
+    else:    
+        dmg += strn
     if has_power(player.get("powers"), "Weak"):
         dmg = int(dmg * 0.75)
     if SHADOW_STANCE[0] == "WRATH":       # Watcher: double damage dealt
         dmg = int(dmg * 2)
     elif SHADOW_STANCE[0] == "DIVINITY":
         dmg = int(dmg * 3)
-    return dmg * hits
+    if target is not None:
+        tpowers = target.get("powers")
+        if has_power(tpowers, "Vulnerable"):
+            dmg = int(dmg * 1.5)
+        if has_power(tpowers, "Flight"):
+            dmg = int(dmg * 0.5)
+        if has_power(tpowers, "Intangible", "IntangiblePlayer"):
+            dmg = min(dmg, 1)
+    return max(0, dmg )* hits
 
 def estimated_block(card, player):
     dmg, hits, blk, tag = card_info(card)
@@ -630,8 +641,25 @@ def estimated_block(card, player):
     b = blk + power_amount(player.get("powers"), "Dexterity")
     if has_power(player.get("powers"), "Frail"):
         b = int(b * 0.75)
-    return b
+    return max(0, b)
+    
+def cost_of(card):
+    v = card.get("cost")
+    return v if isinstance(v, int) and v >= 0 else 1
 
+def max_affordable_damage(attacks, player, target, energy):
+    cap = max(0, min(int(energy), 20))
+    dp = [0] * (cap + 1)
+    for _, c in attacks:
+        cost = cost_of(c)
+        dmg = estimated_attack(c, player, target)
+        if dmg <= 0 or cost > cap:
+            continue
+        for e in range(cap, cost - 1, -1):
+            if dp[e - cost] + dmg > dp[e]:
+                dp[e] = dp[e - cost] + dmg
+    return dp[cap]
+    
 def is_elite_or_boss(g):
     room = (g.get("room_type") or "").upper()
     return "ELITE" in room or "BOSS" in room
@@ -961,16 +989,21 @@ def combat_action(state, avail_u):
             return min(cands, key=lambda rm: (rm[1].get("current_hp") or 0))[0]
         return None
 
-    # 0a. lethal by attacks: kill the weakest if all attacks together can
-    total_atk = sum(estimated_attack(c, player) for _, c in attacks)
-    ri = kill_target(total_atk)
-    if ri is not None and attacks:
-        best = max(attacks, key=lambda p: estimated_attack(p[1], player))
+    # 0a. lethal by attacks: check actual energy-bounded damage per target
+    energy = player.get("energy") or 0
+    lethal_cands = [
+        (ri, m) for ri, m in mons
+        if attacks and (m.get("current_hp") or 0) + (m.get("block") or 0) <= max_affordable_damage(attacks, player, m, energy)
+    ]
+    if lethal_cands:
+        ri, tgt_m = min(lethal_cands, key=lambda rm: (rm[1].get("current_hp") or 0))
+        best = max(attacks, key=lambda p: estimated_attack(p[1], player, tgt_m))
         return "PLAY %d %d" % (best[0], ri)
 
     # Blasphemy kills us at the start of next turn unless it ends the fight:
-    # only the lethal branch above may ever play it
+    # only the lethal branch above may ever play it (Blasphemy is a Skill)
     attacks = [p for p in attacks if (p[1].get("id") or "") != "Blasphemy"]
+    skills = [p for p in skills if (p[1].get("id") or "") != "Blasphemy"]
 
     # Watcher: entering Wrath doubles ALL incoming damage, but Wrath burst is
     # also how the class kills fast (fewer enemy turns = less total damage).
@@ -994,6 +1027,7 @@ def combat_action(state, avail_u):
         if skip_wrath:
             attacks = [p for p in attacks
                        if (p[1].get("id") or "") not in STANCE_WRATH_CARDS]
+            skills = [p for p in skills if (p[1].get("id") or "") not in STANCE_WRATH_CARDS]
 
     # 0b. unified potion valuation (all potions, all contexts)
     if "Sozu" not in relic_id_list(g):
