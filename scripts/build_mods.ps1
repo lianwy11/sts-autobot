@@ -33,6 +33,8 @@ $mods = @(
 )
 
 $classpath = "$mtsJar;$gameJar"
+$distDir = Join-Path $RepoRoot "dist"
+if (-not (Test-Path $distDir)) { New-Item -ItemType Directory -Path $distDir | Out-Null }
 
 foreach ($m in $mods) {
     $modDir = Join-Path $RepoRoot $m.Src
